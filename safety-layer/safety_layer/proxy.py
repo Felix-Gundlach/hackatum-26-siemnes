@@ -38,7 +38,7 @@ ALLOWED_GET = [
     re.compile(p) for p in (
         r"^/health$", r"^/capabilities$", r"^/sensors$", r"^/sensors/readings$",
         r"^/sensors/[A-Za-z0-9_-]+/history$", r"^/actuators$", r"^/actuator/[A-Za-z0-9_-]+$",
-        r"^/simulation/events$", r"^/evaluation/score$",
+        r"^/simulation/events$",  # /evaluation/score is ground truth: not forwarded (team rule)
     )
 ]
 

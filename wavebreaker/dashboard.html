@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wavebreaker</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f6f7f9; --card:#fff; --text:#1b1f24; --muted:#5f6b7a; --line:#dde2e8;
+          --ok:#1f8a5b; --warn:#b7791f; --bad:#c0392b; --info:#2f6fb5; --hold:#7b4bb7; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --card:#1a1f25; --text:#e6e9ed; --muted:#9aa5b1; --line:#2b323b; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; flex-wrap:wrap; gap:18px; align-items:center; padding:12px 20px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0; letter-spacing:.02em; }
+  .stat { color:var(--muted); } .stat b { color:var(--text); font-variant-numeric: tabular-nums; }
+  .mode { font-weight:700; padding:2px 10px; border-radius:12px; color:#fff; background:var(--ok); }
+  .mode.EMERGENCY { background:var(--bad); } .mode.DEGRADED, .mode.STARTING { background:var(--warn); }
+  .banner { padding:6px 20px; background:var(--bad); color:#fff; font-weight:600; }
+  .banner[hidden] { display:none; }
+  main { display:grid; grid-template-columns: minmax(0,3fr) minmax(320px,2fr); gap:14px; padding:14px 20px; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+  .racks { display:grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap:10px; align-content:start; }
+  @media (max-width: 700px) { .racks { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+  .rack { background:var(--card); border:1px solid var(--line); border-left:5px solid var(--ok); border-radius:6px; padding:8px 9px; cursor:pointer; }
+  .rack.sel { outline:2px solid var(--info); }
+  .rack.m-OCCUPIED_HAZARD, .rack.m-FIRE_EMPTY, .rack.m-SUPPRESSING { border-left-color:var(--bad); }
+  .rack.m-OCCUPIED_WARNING, .rack.m-WARNING_EMPTY, .rack.m-UNKNOWN { border-left-color:var(--warn); }
+  .rack.m-OCCUPIED_NORMAL { border-left-color:var(--info); }
+  .rack h2 { font-size:13px; margin:0 0 2px; display:flex; justify-content:space-between; gap:4px; }
+  .rack .modeline { font-size:11px; color:var(--muted); }
+  .vals { font-size:11.5px; color:var(--muted); font-variant-numeric: tabular-nums; margin:3px 0; }
+  .flags { font-size:11px; font-weight:600; }
+  .flags .bad { color:var(--bad); } .flags .warn { color:var(--warn); }
+  .acts { display:flex; flex-wrap:wrap; gap:3px; margin-top:5px; }
+  .act { font-size:10.5px; padding:0 5px; border-radius:9px; border:1px solid var(--line); color:var(--muted); }
+  .act.on { background:var(--info); color:#fff; border-color:var(--info); }
+  .act.s-late, .act.s-faulted, .act.s-unverified, .act.s-drifted { outline:2px solid var(--bad); }
+  .act.s-pending { outline:1px dashed var(--warn); }
+  .act.held { box-shadow: inset 0 -2px 0 var(--hold); }
+  section.panel { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:10px; margin-bottom:12px; }
+  section.panel h2 { font-size:14px; margin:0 0 8px; display:flex; justify-content:space-between; align-items:center; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  td, th { padding:3px 4px; border-top:1px solid var(--line); vertical-align:top; text-align:left; }
+  th { color:var(--muted); font-weight:600; }
+  .feed { max-height:42vh; overflow:auto; }
+  .v-blocked { color:var(--bad); font-weight:600; } .v-allowed, .v-applied { color:var(--ok); } .v-failed { color:var(--bad); }
+  .st-winning { color:var(--ok); font-weight:600; } .st-pending { color:var(--warn); } .st-superseded { color:var(--muted); }
+  .muted { color:var(--muted); }
+  button { font:inherit; padding:3px 9px; border-radius:5px; border:1px solid var(--line); background:var(--card); color:var(--text); cursor:pointer; }
+  button.danger { border-color:var(--bad); color:var(--bad); }
+  button.armed { background:var(--bad); color:#fff; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  input { font:inherit; padding:3px 6px; border:1px solid var(--line); border-radius:5px; background:var(--card); color:var(--text); }
+  .alert { font-size:12px; padding:3px 0; border-top:1px solid var(--line); }
+  .alert b { color:var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Wavebreaker</h1>
+  <span class="mode" id="mode">–</span>
+  <span class="stat">tick <b id="tick">–</b></span>
+  <span class="stat">data age <b id="age">–</b></span>
+  <span class="stat">profile <b id="profile">–</b></span>
+  <span class="stat">decision p99 <b id="p99">–</b></span>
+  <span class="stat" id="who"></span>
+  <span class="row" style="margin-left:auto">
+    <input id="token" type="password" placeholder="token" size="14">
+    <button id="save">use token</button>
+  </span>
+</header>
+<div class="banner" id="ks" hidden></div>
+<main>
+  <div>
+    <div class="racks" id="racks"></div>
+    <section class="panel" style="margin-top:12px">
+      <h2><span id="detail-title">Select a rack</span><span class="row" id="rack-ks"></span></h2>
+      <div id="detail" class="muted">Click a rack to see who claims each actuator, who wins, and why.</div>
+    </section>
+  </div>
+  <div>
+    <section class="panel">
+      <h2>Kill switches</h2>
+      <div class="row">
+        <button class="danger" data-ks="ai_stop" data-action="engage">AI stop</button>
+        <button data-ks="ai_stop" data-action="reset">reset AI stop</button>
+        <button class="danger" data-ks="plant_safe" data-action="engage">plant safe</button>
+        <button data-ks="plant_safe" data-action="reset">reset plant safe</button>
+      </div>
+      <div class="muted" style="font-size:12px;margin-top:6px">Needs a kill-switch token. Click once to arm, again to confirm.</div>
+    </section>
+    <section class="panel">
+      <h2>Alerts</h2>
+      <div id="alerts" class="feed" style="max-height:22vh"></div>
+    </section>
+    <section class="panel">
+      <h2>Decisions</h2>
+      <div class="feed"><table><thead><tr><th>tick</th><th>source</th><th>command</th><th>verdict</th><th>why</th></tr></thead>
+        <tbody id="feed"></tbody></table></div>
+    </section>
+  </div>
+</main>
+<script>
+(function () {
+  "use strict";
+  let token = "";
+  try { token = sessionStorage.getItem("wb-token") || ""; } catch (e) {}
+  let selected = null;
+  let armed = null;
+  const $ = (id) => document.getElementById(id);
+  const dflt = (a, b) => (a === null || a === undefined) ? b : a;
+  const esc = (s) => String(dflt(s, "")).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const num = (v, d = 0) => (v === null || v === undefined) ? "–" : Number(v).toFixed(d);
+
+  $("token").value = token;
+  $("save").onclick = () => { token = $("token").value.trim(); try { sessionStorage.setItem("wb-token", token); } catch (e) {} whoami(); poll(); };
+
+  async function api(path, opts = {}) {
+    const headers = Object.assign({"Content-Type": "application/json"}, token ? {"Authorization": "Bearer " + token} : {});
+    const r = await fetch(path, Object.assign({headers}, opts));
+    return {ok: r.ok, status: r.status, body: await r.json().catch(() => ({}))};
+  }
+
+  async function whoami() {
+    const r = await api("/wb/whoami");
+    $("who").textContent = r.ok ? `as ${r.body.name} (${r.body.kind})` : "no valid token";
+  }
+
+  function ksButton(btn) {
+    const key = btn.dataset.ks + ":" + btn.dataset.action + ":" + (btn.dataset.rack || "");
+    if (armed !== key) {
+      document.querySelectorAll("button.armed").forEach((b) => b.classList.remove("armed"));
+      armed = key; btn.classList.add("armed");
+      setTimeout(() => { if (armed === key) { armed = null; btn.classList.remove("armed"); } }, 4000);
+      return;
+    }
+    armed = null; btn.classList.remove("armed");
+    const body = {switch: btn.dataset.ks, action: btn.dataset.action};
+    if (btn.dataset.rack) body.rack = Number(btn.dataset.rack);
+    api("/wb/killswitch", {method: "POST", body: JSON.stringify(body)}).then((r) => {
+      if (!r.ok) addLocalAlert(`kill switch: ${r.body.error || r.status}`);
+      poll();
+    });
+  }
+  document.querySelectorAll("button[data-ks]").forEach((b) => b.onclick = () => ksButton(b));
+
+  const localAlerts = [];
+  function addLocalAlert(text) { localAlerts.unshift({ts: new Date().toISOString(), alert: "UI", detail: text}); }
+
+  function renderRacks(state) {
+    const box = $("racks");
+    box.innerHTML = state.racks.map((r) => {
+      const flags = [];
+      if (r.fire !== "none") flags.push(`<span class="bad">fire ${esc(r.fire)}</span>`);
+      if (r.occupancy !== "EMPTY_CONFIRMED") flags.push(`<span class="warn">${esc(r.occupancy.toLowerCase())}</span>`);
+      if (r.wet) flags.push(`<span class="warn" title="hardware risk only">wet${r.energised ? "+live" : ""}</span>`);
+      if (!r.energised) flags.push(`<span>dead</span>`);
+      const acts = Object.entries(r.actuators).map(([k, a]) => {
+        const on = Number(a.commanded) >= 0.5;
+        const cls = ["act", on ? "on" : "", a.status ? "s-" + a.status : "", a.held_by ? "held" : ""].join(" ");
+        const title = `${k}: commanded ${a.commanded}, effective ${a.effective}${a.status ? ", " + a.status : ""}${a.held_by ? ", held by " + a.held_by : ""}`;
+        return `<span class="${cls}" title="${esc(title)}">${esc(k.replace("_", " "))}</span>`;
+      }).join("");
+      return `<div class="rack m-${esc(r.mode)} ${selected === r.rack_id ? "sel" : ""}" data-rack="${r.rack_id}">
+        <h2><span>Rack ${r.rack_id}</span><span class="muted">${r.presence === null ? "?" : num(r.presence, 2)}</span></h2>
+        <div class="modeline">${esc(r.mode)}</div>
+        <div class="vals">${num(r.temperature)}°C · smoke ${num(r.smoke)} · O₂ ${num(r.oxygen, 1)} · ${num(r.power_kw, 1)} kW</div>
+        <div class="flags">${flags.join(" · ")}</div>
+        <div class="acts">${acts}</div></div>`;
+    }).join("");
+    box.querySelectorAll(".rack").forEach((el) => el.onclick = () => { selected = Number(el.dataset.rack); renderDetail(state); renderRacks(state); });
+  }
+
+  function renderDetail(state) {
+    const r = state.racks.find((x) => x.rack_id === selected);
+    if (!r) return;
+    $("detail-title").textContent = `Rack ${r.rack_id} · ${r.mode} · hazards ${Object.keys(r.hazards).join(", ") || "none"}`;
+    $("rack-ks").innerHTML = `<button class="danger" data-ks="rack_safe" data-action="engage" data-rack="${r.rack_id}">rack safe</button>
+      <button data-ks="rack_safe" data-action="reset" data-rack="${r.rack_id}">reset</button>`;
+    $("rack-ks").querySelectorAll("button").forEach((b) => b.onclick = () => ksButton(b));
+    const rows = Object.entries(r.actuators).map(([k, a]) => {
+      const claims = (a.claims || []).map((c) =>
+        `<div><span class="st-${esc(c.state)}">${esc(c.state)}</span> ${esc(c.source)} <span class="muted">${esc(c.origin)}</span> → ${c.value}${c.blocked_by.length ? ` <span class="v-blocked">${esc(c.blocked_by.join(","))}</span>` : ""}</div>`).join("") || '<span class="muted">no claims</span>';
+      return `<tr><td>${esc(k)}</td><td>${a.commanded} / ${num(a.effective, 2)}${a.faulted ? ' <span class="v-blocked">faulted</span>' : ""}</td><td>${esc(a.status || "–")}</td><td>${claims}</td></tr>`;
+    }).join("");
+    $("detail").innerHTML = `<table><thead><tr><th>actuator</th><th>cmd / eff</th><th>guarantee</th><th>claims (strongest first)</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="muted" style="font-size:12px;margin-top:6px">sensor faults: ${esc(r.sensor_faults.join(", ") || "none")} · egress ${esc(r.egress)}</div>`;
+  }
+
+  function renderFeed(state) {
+    $("feed").innerHTML = state.decisions.slice().reverse().slice(0, 120).map((d) => {
+      if (d.kind === "alert") return "";
+      const cmd = d.actuator ? `${d.actuator}=${dflt(d.requested, d.value)}` : esc(d.requested);
+      const verdict = d.verdict || "";
+      const why = (d.rule_ids && d.rule_ids.length ? d.rule_ids.join(",") + " " : "") + (d.kind === "write" ? (d.origin || "") : "");
+      return `<tr><td>${dflt(d.tick, "")}</td><td>${esc(d.source)}</td><td>${esc(cmd)}</td><td class="v-${esc(verdict)}">${esc(d.kind === "write" ? "write " + verdict : verdict)}</td><td title="${esc(d.reason || "")}">${esc(why)}</td></tr>`;
+    }).join("");
+    const al = localAlerts.concat(state.alerts.slice().reverse());
+    $("alerts").innerHTML = al.slice(0, 40).map((a) =>
+      `<div class="alert"><b>${esc(a.alert)}</b> ${a.tick !== undefined ? "tick " + a.tick + " · " : ""}${esc(a.actuator || (a.rack ? "rack " + a.rack : ""))} <span class="muted">${esc(a.detail || "")}</span></div>`).join("") || '<span class="muted">none</span>';
+  }
+
+  async function poll() {
+    const r = await api("/wb/state");
+    if (!r.ok) { $("mode").textContent = r.status === 401 ? "token?" : "offline"; $("mode").className = "mode DEGRADED"; return; }
+    const s = r.body;
+    $("mode").textContent = s.plant_mode; $("mode").className = "mode " + s.plant_mode;
+    $("tick").textContent = dflt(s.tick, "–");
+    $("age").textContent = s.snapshot_age_s === null ? "–" : s.snapshot_age_s + " s";
+    $("profile").textContent = s.profile;
+    $("p99").textContent = s.latency_ms.p99 === null ? "–" : num(s.latency_ms.p99, 2) + " ms";
+    const ks = Object.keys(s.killswitches);
+    $("ks").hidden = ks.length === 0;
+    $("ks").textContent = "Kill switches engaged: " + ks.join(", ");
+    renderRacks(s);
+    if (selected) renderDetail(s);
+    renderFeed(s);
+  }
+
+  whoami();
+  poll();
+  setInterval(poll, 1000);
+})();
+</script>
+</body>
+</html>

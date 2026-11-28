@@ -1,0 +1,24 @@
+# systemd unit for Wavebreaker on its own machine; NOT on the Datacenter VM (wavebreaker.md §10.4, §17).
+# Install:  sudo cp wavebreaker.service.example /etc/systemd/system/wavebreaker.service
+#           sudo systemctl daemon-reload && sudo systemctl enable --now wavebreaker
+# Adjust the paths and the user to the VM. Secrets go into the EnvironmentFile, e.g.:
+#   CONTROLLER_URL=http://<datacenter-vm-address>:6000
+#   CONTROLLER_TOKEN=<copied from the Datacenter VM's local-deploy/.env>
+#   AGENT_TOKEN=...   OPERATOR_TOKEN=...   KILLSWITCH_TOKEN=...
+#   WB_HOST=<this machine's shared-network address>   WB_PORT=8080
+#   WB_STATE_DIR=/home/hackatum/safety/state
+
+[Unit]
+Description=Wavebreaker safety layer
+After=network-online.target
+
+[Service]
+User=hackatum
+WorkingDirectory=/home/hackatum/safety
+EnvironmentFile=/home/hackatum/safety/wavebreaker.env
+ExecStart=/home/hackatum/safety/.venv/bin/python -m wavebreaker
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
