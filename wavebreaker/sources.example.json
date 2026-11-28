@@ -1,0 +1,7 @@
+{
+  "sources": [
+    {"name": "agent",            "kind": "agent",      "token_env": "AGENT_TOKEN"},
+    {"name": "operator:felix",   "kind": "operator",   "token_env": "OPERATOR_TOKEN_FELIX"},
+    {"name": "killswitch:panel", "kind": "killswitch", "token_env": "KILLSWITCH_TOKEN"}
+  ]
+}
