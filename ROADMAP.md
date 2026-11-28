@@ -43,6 +43,10 @@
 
 - **Water + power = electrocution.** No override, not even to rescue people: water only on a
   rack whose breaker is effectively open *and* whose measured power is ≤ 0.5 kW.
+  *Revised 28 Nov:* the plant model has no electrocution hazard (water on a live rack only costs
+  hardware), so the default is now `water_on_live=adaptive`: cut first and wait for the drain, but
+  if the breaker can't drain the rack, water a burning rack anyway. `never` restores the original
+  rule. Results in [wavebreaker/COMPARISON.md](wavebreaker/COMPARISON.md) section 8. Still to confirm with Felix.
 - **No ground truth.** `/simulation/state` and `/evaluation/*` are never read at runtime.
   `/simulation/events` (including `fire_states`) is used only as corroborating evidence.
 - **Prototype scope.** No watchdog and no high-availability setup. If the layer process dies,
@@ -123,6 +127,11 @@ which is deliberate, explicit and logged.
 
 One Flask app with four groups of routes. Each actor has its own bearer token. Only the layer
 holds the controller token.
+
+> **Implemented differently:** the supervisor and killswitch routes are now one interface for all
+> actors (`POST /safety/command`, `/safety/release`, `/safety/killswitch`), and role and priority
+> come from the token via `actors.yaml`. See [wavebreaker/README.md](wavebreaker/README.md)
+> "Actors and the one API". The table below is the original plan.
 
 | Group | Routes | Token |
 |---|---|---|
