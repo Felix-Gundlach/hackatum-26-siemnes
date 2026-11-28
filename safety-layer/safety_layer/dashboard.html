@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Safety layer</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f6f7f9; --card:#fff; --text:#1b1f24; --muted:#5f6b7a; --line:#dde2e8;
+          --ok:#1f8a5b; --warn:#b7791f; --bad:#c0392b; --info:#2f6fb5; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --card:#1a1f25; --text:#e6e9ed; --muted:#9aa5b1; --line:#2b323b; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; gap:24px; align-items:baseline; padding:16px 24px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0; }
+  .stat { color:var(--muted); } .stat b { color:var(--text); font-variant-numeric: tabular-nums; }
+  main { display:grid; grid-template-columns: minmax(0,3fr) minmax(320px,2fr); gap:16px; padding:16px 24px; }
+  .racks { display:grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap:10px; align-content:start; }
+  .rack { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--ok); border-radius:6px; padding:10px; }
+  .rack.danger { border-left-color: var(--bad); } .rack.caution { border-left-color: var(--warn); }
+  .rack h2 { font-size:14px; margin:0 0 4px; display:flex; justify-content:space-between; }
+  .occ { font-size:12px; font-weight:600; } .occ.empty{color:var(--ok)} .occ.maybe{color:var(--warn)} .occ.occupied{color:var(--bad)}
+  .vals { font-size:12px; color:var(--muted); font-variant-numeric: tabular-nums; }
+  .tags { margin-top:6px; display:flex; flex-wrap:wrap; gap:4px; }
+  .tag { font-size:11px; padding:1px 6px; border-radius:10px; border:1px solid var(--line); }
+  .tag.on { background:var(--info); color:#fff; border-color:var(--info); }
+  .tag.latch { outline:2px solid var(--warn); }
+  .hz { font-size:11px; color:var(--bad); margin-top:4px; }
+  section.feed { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:10px; max-height:80vh; overflow:auto; }
+  section.feed h2 { font-size:14px; margin:0 0 8px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  td { padding:3px 4px; border-top:1px solid var(--line); vertical-align:top; }
+  .v-blocked{color:var(--bad);font-weight:600} .v-allowed{color:var(--ok)} .v-applied{color:var(--info);font-weight:600}
+  .muted { color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Safety layer</h1>
+  <span class="stat">tick <b id="tick">–</b></span>
+  <span class="stat">observation age <b id="age">–</b></span>
+  <span class="stat">agent allowed <b id="allowed">0</b></span>
+  <span class="stat">agent blocked <b id="blocked">0</b></span>
+  <span class="stat">supervisor actions <b id="sup">0</b></span>
+  <span class="stat" id="err"></span>
+</header>
+<main>
+  <div class="racks" id="racks"></div>
+  <section class="feed"><h2>Decisions</h2><table id="feed"></table></section>
+</main>
+<script>
+const KINDS = ["alarm","evac_light","door_lock","gas_pump","exhaust_fan","hvac","sprinkler","power_breaker"];
+const SHORT = {alarm:"alarm",evac_light:"evac",door_lock:"lock",gas_pump:"gas",exhaust_fan:"fan",hvac:"hvac",sprinkler:"water",power_breaker:"power off"};
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+async function refresh() {
+  try {
+    const s = await (await fetch("/safety/state")).json();
+    document.getElementById("tick").textContent = s.tick ?? "–";
+    document.getElementById("age").textContent = isFinite(s.observation_age_seconds) ? s.observation_age_seconds + " s" : "never";
+    document.getElementById("allowed").textContent = s.counts["agent:allowed"] || 0;
+    document.getElementById("blocked").textContent = s.counts["agent:blocked"] || 0;
+    document.getElementById("sup").textContent = s.counts["supervisor:applied"] || 0;
+    document.getElementById("err").textContent = s.last_error ? "⚠ " + s.last_error : "";
+    document.getElementById("racks").innerHTML = s.racks.map(r => {
+      const v = r.values, danger = r.human_hazards.length, caution = r.fire_evidence.length;
+      const tags = KINDS.map(k => {
+        const a = r.actuators[k] || {}, on = (a.commanded ?? 0) >= 0.5, latch = s.latches[`rack${r.rack_id}-${k}`];
+        return `<span class="tag ${on ? "on" : ""} ${latch ? "latch" : ""}" title="${esc(latch ? latch.reason : "")}">${SHORT[k]}</span>`;
+      }).join("");
+      return `<div class="rack ${danger ? "danger" : caution ? "caution" : ""}">
+        <h2>Rack ${r.rack_id} <span class="occ ${r.occupancy}">${r.occupancy}</span></h2>
+        <div class="vals">${(v.temperature ?? 0).toFixed(0)} °C · smoke ${(v.smoke ?? 0).toFixed(0)} · O₂ ${(v.oxygen ?? 0).toFixed(1)} %<br>
+          gas ${(v.gas_agent ?? 0).toFixed(1)} % · presence ${r.presence.toFixed(2)}${r.uncertain.length ? " · uncertain: " + esc(r.uncertain.join(", ")) : ""}</div>
+        ${danger ? `<div class="hz">${esc(r.human_hazards.join(", "))}</div>` : ""}
+        <div class="tags">${tags}</div></div>`;
+    }).join("");
+    document.getElementById("feed").innerHTML = s.decisions.slice().reverse().map(d =>
+      `<tr><td class="muted">${d.tick ?? ""}</td><td>${esc(d.source)}</td><td class="v-${esc(d.verdict)}">${esc(d.verdict)}</td>
+       <td>${esc(d.actuator ?? "")}=${esc(d.value ?? "")}</td><td class="muted">${esc(d.rule)}</td><td>${esc(d.reason)}</td></tr>`).join("");
+  } catch (e) { document.getElementById("err").textContent = "⚠ dashboard cannot reach the safety layer"; }
+}
+refresh(); setInterval(refresh, 1000);
+</script>
+</body>
+</html>
