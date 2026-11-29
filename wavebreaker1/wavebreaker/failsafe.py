@@ -4,9 +4,10 @@
 |----|-------------------------------------------------------|------------------------------------------------------------|
 | F1 | danger in a rack                                      | alarm=1, evac_light=1, door_lock=0 in the rack + neighbours |
 | F3 | presence evidence and unsafe air                      | exhaust_fan=1, gas_pump=0                                  |
-| F4 | presence evidence, active fire, lethal heat            | power_breaker=1 once the escape light is effective, then    |
-|    |                                                       | sprinkler=1 once the rack is proven de-energised (no override) |
+| F4 | active fire, lethal heat, and presence evidence or    | power_breaker=1 once the escape light is effective, then    |
+|    | a confirmed fire in a rack not confirmed empty        | sprinkler=1 once the power state allows water (L17)        |
 | F5 | an egress protection failed (Actuator Guarantee)      | F1 for two racks on each side                              |
+| F6 | confirmed fire (controller and sensors), any occupancy | power_breaker=1 (around possible occupants: once the escape light is effective) |
 
 "Gas off around possible occupants" needs no reflex: the resolver's repair
 step does it via rule L01.
@@ -23,7 +24,7 @@ from typing import Any
 
 from .claims import Claim, new_claim
 from .config import Config
-from .model.belief import EMPTY_CONFIRMED, PlantBelief, RackView
+from .model.belief import ACTIVE_FIRE_PHASES, EMPTY_CONFIRMED, PlantBelief, RackView
 from .rules import LIFE, Evaluator, airborne_hazard
 
 RESTORE_ON_RELEASE = {"alarm", "evac_light", "exhaust_fan", "sprinkler"}
@@ -39,19 +40,31 @@ def desired(belief: PlantBelief, current: dict[str, int], cfg: Config) -> dict[s
 
     for rack_id, rb in sorted(belief.racks.items()):
         view: RackView = ev.view(rack_id, current)
-        if rb.presence_evidence:
-            if airborne_hazard(rb):
-                why = f"F3 purge unsafe air around occupants in rack {rack_id}"
-                hold(f"rack{rack_id}-exhaust_fan", 1, why, rack_id)
-                hold(f"rack{rack_id}-gas_pump", 0, why, rack_id)
-            temp = rb.projected.get("temperature")
-            lethal_heat = temp is None or temp >= cfg.bands["hazard"]["temperature"]
-            if rb.fire_active and lethal_heat:
-                why = f"F4 lethal heat around occupants in rack {rack_id}"
-                if view.evac_on or view.breaker_open:
-                    hold(f"rack{rack_id}-power_breaker", 1, why, rack_id)
-                if not view.water_blocked_by_power:
-                    hold(f"rack{rack_id}-sprinkler", 1, why + " (power state allows water)", rack_id)
+        if rb.presence_evidence and airborne_hazard(rb):
+            why = f"F3 purge unsafe air around occupants in rack {rack_id}"
+            hold(f"rack{rack_id}-exhaust_fan", 1, why, rack_id)
+            hold(f"rack{rack_id}-gas_pump", 0, why, rack_id)
+        # F4 also acts on a confirmed fire in a rack that may hold someone, not only on presence
+        # evidence: water is human-safe, costs at most 0.2 on a de-energised rack, and an unattended
+        # fire spreads (Wavebreaker's O2). Presence evidence fades within seconds once occupants die
+        # or leave. Only confirmed fires: a rack merely heated by a neighbour's fire keeps its power,
+        # because the cut also stops its cooling airflow and would raise an occupant's heat dose.
+        temp = rb.projected.get("temperature")
+        lethal_heat = temp is None or temp >= cfg.bands["hazard"]["temperature"]
+        confirmed_fire = rb.fire_phase in ACTIVE_FIRE_PHASES and rb.fire_inferred
+        if rb.fire_active and lethal_heat and (
+                rb.presence_evidence or (confirmed_fire and rb.occupancy != EMPTY_CONFIRMED)):
+            why = f"F4 lethal heat around possible occupants in rack {rack_id}"
+            if view.evac_on or view.breaker_open:
+                hold(f"rack{rack_id}-power_breaker", 1, why, rack_id)
+            if not view.water_blocked_by_power:
+                hold(f"rack{rack_id}-sprinkler", 1, why + " (power state allows water)", rack_id)
+        # F6: isolate every confirmed fire (controller and sensors agree), whatever the occupancy
+        # (Wavebreaker's O3). An isolated electrical fire grows to 45 % intensity instead of 100 %,
+        # and the cut is the precondition for cheap water. Around possible occupants only once the
+        # escape light works (L10).
+        if confirmed_fire and (not view.not_empty or view.evac_on or view.breaker_open):
+            hold(f"rack{rack_id}-power_breaker", 1, f"F6 isolate the confirmed fire in rack {rack_id}", rack_id)
         if rb.danger:
             radius = 2 if "egress protection failed" in rb.danger else 1
             tag = "F5" if radius == 2 else "F1"

@@ -20,7 +20,7 @@ from typing import Callable, Iterable, Mapping
 from ..model.belief import Belief, Occupancy, PlantMode, RackMode, RackState
 from ..types import NOT_EFFECTIVE, ActuatorStatus, is_hazardous, parse_actuator
 from .gate import Gate
-from .rules import RULES_BY_COMMAND, RuleContext, water_hardware_ok
+from .rules import RULES_BY_COMMAND, RuleContext, water_hardware_ok, water_may_cool_people
 
 
 @dataclass(frozen=True)
@@ -60,6 +60,7 @@ REMEDY: dict[str, list[tuple[str, int]] | str] = {
     "L10": [("evac_light", 1)],                          # never re-energise to fix L10
     "L11": [("exhaust_fan", 1)],
     "L12": [("hvac", 0)], "L13": [("hvac", 1)],
+    "A08": [("sprinkler", 0)],                           # water on a rack whose power came back
 }
 
 
@@ -161,7 +162,9 @@ class Supervisor:
             # Hysteresis: a repair is released only after its rule has stayed quiet for
             # repair_release_ticks. Releasing at once let purge/cooling repairs oscillate with
             # their own restore (exhaust on -> air clears -> exhaust off -> air worsens ...).
-            return fires, int(self.cfg["repair_release_ticks"])
+            # A08 lets go one tick after it quiets: it quiets when water may cool people, and releasing
+            # it never re-opens the water (sprinkler=1 is hazardous, so it is not restored).
+            return fires, 1 if rule_id == "A08" else int(self.cfg["repair_release_ticks"])
         oid, _, scope = origin.partition("@")
         rack = belief.racks.get(int(scope)) if scope.isdigit() else None
         if oid == "O2" and rack is not None:
@@ -174,6 +177,8 @@ class Supervisor:
             return False, int(self.cfg["blind_release_ticks"])
         if oid == "O5":
             return False, 3
+        if oid == "O6":
+            return False, 0   # fire back or people at risk: give the water back at once
         return False, rel
 
     # ------------------------------------------------------------------
@@ -209,6 +214,20 @@ class Supervisor:
             if bad:
                 triggered[f"O5@{r}"] = (list(self._targets("O5", r, belief, status, current)),
                                         f"ineffective life-critical actuators in rack {r}: {sorted(bad)}", None)
+            if self._o6(r, s):
+                triggered[f"O6@{r}"] = ([(f"rack{r}-sprinkler", 0)],
+                                        f"water burst over in rack {r}: fire out after {s.water_ticks} ticks "
+                                        "of water; more water only waits for the breaker to wear", None)
+
+    def _o6(self, r: int, s: RackState) -> bool:
+        """O6 (from wavebreaker1's water burst): close the sprinkler once the fire is out and the water
+        has run water_burst_ticks. The fire goes out the tick the water is effective; later water only
+        risks the power creeping back above 0.5 kW (loss 1.0 instead of 0.2). Held while the fire stays
+        out. Never while water may cool people, and never against O2's rescue water."""
+        burst = int(self.cfg.get("water_burst_ticks", 0))
+        if burst <= 0 or s.fire_active or f"O2@{r}" in self.active or water_may_cool_people(s, self.cfg):
+            return False
+        return f"O6@{r}" in self.active or (s.water_on and s.water_ticks >= burst)
 
     @staticmethod
     def _o1(s: RackState) -> bool:

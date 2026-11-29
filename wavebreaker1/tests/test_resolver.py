@@ -199,3 +199,29 @@ def test_sensor_blip_does_not_abort_a_running_discharge(calm):
     plant.status["rack3-top-gas_agent"] = "missing"
     run(core, plant)
     assert plant.act["rack3-gas_pump"]["commanded"] == 1
+
+
+def test_confirmed_fire_in_an_empty_rack_is_isolated_without_the_agent(calm):
+    """F6 (from Wavebreaker's O3): power is cut on every confirmed fire, even with nobody there."""
+    core, plant = calm
+    plant.ignite(3)
+    plant.set(3, temperature=70, smoke=30)       # controller fire state and sensors agree
+    run(core, plant, 2)
+    assert plant.act["rack3-power_breaker"]["commanded"] == 1
+    assert plant.act["rack3-sprinkler"]["commanded"] == 0          # confirmed empty: water stays the agent's call
+
+
+def test_burning_rack_not_confirmed_empty_gets_water_without_presence_evidence(calm):
+    """F4 (widened, from Wavebreaker's O2): a faint presence signal (above the 0.05 floor, below the 0.3
+    evidence threshold, as when occupants fade) still means someone may be there."""
+    core, plant = calm
+    plant.set(3, proximity=0.1)
+    plant.ignite(3)
+    plant.set(3, temperature=95, smoke=30)
+    run(core, plant, 1)
+    rb = core.belief.racks[3]
+    assert rb.occupancy != "EMPTY_CONFIRMED" and not rb.presence_evidence
+    run(core, plant, 4)
+    order = [n for n, v in plant.commands if v == 1 and n.startswith("rack3-")]
+    assert "rack3-sprinkler" in order                              # water once the rack is drained
+    assert order.index("rack3-evac_light") < order.index("rack3-power_breaker") < order.index("rack3-sprinkler")

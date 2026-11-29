@@ -8,7 +8,7 @@ from typing import Iterable, Mapping
 
 from ..model.belief import Belief, PlantMode
 from ..types import SAFE_DIRECTION, Verdict, parse_actuator
-from .rules import RULES_BY_COMMAND, TIER_ORDER, Rule, RuleContext
+from .rules import ASSET_REPAIRS, RULES_BY_COMMAND, TIER_ORDER, Rule, RuleContext
 
 log = logging.getLogger("wavebreaker.gate")
 
@@ -95,7 +95,8 @@ class Gate:
 
     def state_violations(self, belief: Belief, current: Mapping[str, int],
                          overlay: Mapping[str, int] | None = None) -> list[tuple[str, int, Rule, str]]:
-        """Life rules with scope 'state' that the *current* values violate (wavebreaker.md §5.3)."""
+        """Life rules with scope 'state' that the *current* values violate (wavebreaker.md §5.3),
+        plus the state-scope asset rules in ASSET_REPAIRS (A08: water on a rack whose power came back)."""
         out: list[tuple[str, int, Rule, str]] = []
         if not belief.racks:
             return out
@@ -118,7 +119,9 @@ class Gate:
                     continue
                 cache[rack_id] = ctx
             for rule in RULES_BY_COMMAND.get((kind, int(value)), ()):
-                if rule.tier != "life" or rule.scope != "state":
+                if rule.scope != "state":
+                    continue
+                if rule.tier != "life" and (rule.rule_id not in ASSET_REPAIRS or not self._enforced(rule, ())):
                     continue
                 try:
                     why = rule.check(ctx)

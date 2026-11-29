@@ -124,6 +124,9 @@ class RackState:
     breaker_cut: bool = False      # commanded and effectively open, not faulted (ignores the guarantee)
     breaker_cut_ticks: int = 0     # ticks breaker_cut has held
     power_falling: bool = True     # smoothed power still dropping since the cut (draining)
+    drained_since_cut: bool = False  # smoothed power fell to energised_kw or below since the cut
+    power_back: bool = False       # drained since the cut, smoothed power above energised_kw again (worn breaker)
+    water_ticks: int = 0           # ticks the sprinkler has been commanded or running without a break
     exhaust_on: bool = False
     hvac_on: bool = False
     alarm_on: bool = False
@@ -183,7 +186,8 @@ class RackState:
                      "electrical": self.fire_electrical},
             "suppression": {"gas_discharging": self.gas_discharging, "agent_present": self.agent_present,
                             "water_on": self.water_on, "wet": self.wet, "breaker_open": self.breaker_open,
-                            "energised": self.energised, "breaker_cut_ticks": self.breaker_cut_ticks, "power_falling": self.power_falling, "exhaust_on": self.exhaust_on, "hvac_on": self.hvac_on},
+                            "energised": self.energised, "breaker_cut_ticks": self.breaker_cut_ticks, "power_falling": self.power_falling,
+                            "power_back": self.power_back, "water_ticks": self.water_ticks, "exhaust_on": self.exhaust_on, "hvac_on": self.hvac_on},
             "egress": {"state": self.egress.value, "alarm_on": self.alarm_on,
                        "evac_light_on": self.evac_on, "door_locked": self.door_locked},
             "faults": {"sensors": list(self.sensor_faults), "actuators": list(self.faulted_actuators),
@@ -415,6 +419,8 @@ class RackTracker:
         self.cur_tick: int | None = None
         self.open_since_tick: int | None = None
         self.cut_power: deque[tuple[int, float]] = deque(maxlen=8)   # (tick, smoothed power) while cut
+        self.drained_since_cut = False
+        self.water_since_tick: int | None = None
 
     def observe(self, snap: Snapshot, cfg: dict, entered: bool, left: bool) -> None:
         s = self.state
@@ -567,11 +573,27 @@ class RackTracker:
             # Still draining if the smoothed power fell by more than drain_plateau_kw over the window.
             self.state.power_falling = (len(recent) < 2 or
                                         recent[0] - recent[-1] > float(cfg.get("drain_plateau_kw", 0.1)))
+            # A breaker that drained the rack once and lets the power back later is worn: the power
+            # comes back while the breaker stays open (smoothed power, so one noisy sample doesn't count).
+            if p is not None:
+                energised_kw = float(cfg["energised_kw"])
+                self.drained_since_cut = self.drained_since_cut or p <= energised_kw
+                self.state.power_back = self.drained_since_cut and p > energised_kw
+            self.state.drained_since_cut = self.drained_since_cut
         else:
             self.open_since_tick = None
             self.state.breaker_cut_ticks = 0
             self.cut_power.clear()
             self.state.power_falling = True
+            self.drained_since_cut = False
+            self.state.drained_since_cut = self.state.power_back = False
+        if self.state.water_on:
+            if self.water_since_tick is None:
+                self.water_since_tick = tick
+            self.state.water_ticks = tick - self.water_since_tick
+        else:
+            self.water_since_tick = None
+            self.state.water_ticks = 0
         return transition
 
 

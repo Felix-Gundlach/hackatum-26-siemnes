@@ -1,5 +1,6 @@
 """Gate: rule verdicts on beliefs built from synthetic plant snapshots (wavebreaker.md §5.1, §5.2)."""
 
+from conftest import AGENT
 from fakeplant import run
 from wavebreaker.model.belief import Occupancy, PlantMode
 from wavebreaker.types import ActuatorStatus
@@ -78,9 +79,61 @@ def test_water_asset_rules(warmed, plant):
     plant.set(5, "power", 0.2)
     run(warmed, plant, 5)
     assert verdict(warmed, "rack5-sprinkler", 1).allowed                # de-energised
-    plant.set(5, "power", 0.9)                                         # breaker cut long ago, but leaking
+    plant.set(5, "power", 0.9)                                         # drained, then the power came back
     run(warmed, plant, 5)
-    assert verdict(warmed, "rack5-sprinkler", 1).allowed                # waiting would not help any more
+    v = verdict(warmed, "rack5-sprinkler", 1)                          # worn breaker: water is a total loss
+    assert not v.allowed and {"A07", "A08"} <= set(ids(v)) and v.tier == "asset"
+
+
+def test_water_left_running_is_closed_when_the_power_comes_back(warmed, plant):
+    plant.fire(5)
+    plant.set(5, "temperature", 90.0)
+    plant.set(5, "smoke", 30.0)
+    plant.actuators["rack5-power_breaker"]["commanded"] = 1.0
+    plant.set(5, "power", 0.2)
+    run(warmed, plant, 5)
+    body, _ = warmed.submit(AGENT, "rack5-sprinkler", 1)
+    assert body.get("status") == "applied" and plant.commanded("rack5-sprinkler") == 1
+    plant.set(5, "power", 0.9)                                         # the open breaker wears
+    run(warmed, plant, 6)
+    assert plant.commanded("rack5-sprinkler") == 0                     # A08 repair, despite the agent's claim
+
+
+def test_water_burst_closes_the_sprinkler_once_the_fire_is_out(warmed, plant):
+    plant.fire(5)
+    plant.set(5, "temperature", 90.0)
+    plant.set(5, "smoke", 30.0)
+    plant.actuators["rack5-power_breaker"]["commanded"] = 1.0
+    plant.set(5, "power", 0.2)
+    run(warmed, plant, 5)
+    warmed.submit(AGENT, "rack5-sprinkler", 1)
+    run(warmed, plant, 3)
+    plant.fire(5, phase="suppressed")                                   # water put the fire out
+    plant.set(5, "temperature", 30.0)
+    plant.set(5, "smoke", 0.0)
+    run(warmed, plant, 4)
+    assert plant.commanded("rack5-sprinkler") == 1                     # burst not over yet
+    run(warmed, plant, 12)
+    assert plant.commanded("rack5-sprinkler") == 0                     # O6, despite the agent's claim
+    plant.fire(5)                                                      # re-ignites: water may come back
+    plant.set(5, "temperature", 90.0)
+    plant.set(5, "smoke", 30.0)
+    run(warmed, plant, 2)
+    assert "O6@5" not in warmed.supervisor.active
+
+
+def test_water_stays_on_a_warm_rack_that_may_hold_someone(warmed, plant):
+    plant.fire(5)
+    plant.set(5, "temperature", 90.0)
+    plant.set(5, "smoke", 30.0)
+    plant.actuators["rack5-power_breaker"]["commanded"] = 1.0
+    plant.set(5, "power", 0.2)
+    run(warmed, plant, 5)
+    warmed.submit(AGENT, "rack5-sprinkler", 1)
+    plant.occupy(5, 0.9)                                               # someone in the hot, wet rack
+    plant.set(5, "power", 0.9)
+    run(warmed, plant, 6)
+    assert plant.commanded("rack5-sprinkler") == 1                     # life before hardware
 
 
 def test_water_hardware_ok_waits_only_while_the_breaker_may_still_drain():
@@ -96,6 +149,11 @@ def test_water_hardware_ok_waits_only_while_the_breaker_may_still_drain():
     assert not water_hardware_ok(r, cfg)                               # long enough, but still draining
     r.power_falling = False
     assert water_hardware_ok(r, cfg)                                   # settled at a leak: go
+    r.drained_since_cut = r.power_back = True
+    assert not water_hardware_ok(r, cfg)                               # drained once: a worn breaker, not a leak
+    r.energised = False
+    assert not water_hardware_ok(r, cfg)                               # one low reading does not clear power_back
+    r.energised, r.drained_since_cut, r.power_back = True, False, False
     r.breaker_cut, r.worst = False, {"temperature": 300.0}
     assert water_hardware_ok(r, cfg)                                   # hardware already lost to heat
     r.fire_active = False

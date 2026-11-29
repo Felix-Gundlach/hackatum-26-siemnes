@@ -221,8 +221,11 @@ def water_hardware_ok(r: RackState, cfg: dict) -> bool:
     (T - 80) / 400; each rack keeps its worst value. So water is cheap on a de-energised
     rack, costs nothing extra on a rack whose hardware is already mostly lost to heat, and
     waiting for the breaker only helps while the power is still draining.
+
+    A rack that drained once and is powered again (``power_back``: the open breaker wears)
+    counts as live even if one noisy reading is below 0.5 kW.
     """
-    if not r.energised:
+    if not r.energised and not r.power_back:
         return True
     if not r.fire_active:
         return False   # no active fire: water on a live rack is pure hardware loss
@@ -230,7 +233,20 @@ def water_hardware_ok(r: RackState, cfg: dict) -> bool:
     if hottest is not None and hottest >= float(cfg["asset_water_hot_temperature"]):
         return True
     # Cut long enough and the power has stopped falling: it settled at a leak, waiting won't help.
-    return r.breaker_cut and r.breaker_cut_ticks >= int(cfg["water_wait_ticks"]) and not r.power_falling
+    # Only for a rack that never drained (a breaker that cannot isolate it, harsh plant). A rack that
+    # drained and is powered again has a worn breaker, and water there is a total loss
+    # (wavebreaker1's adaptive water-on-live mode draws the same line).
+    return (r.breaker_cut and not r.drained_since_cut and r.breaker_cut_ticks >= int(cfg["water_wait_ticks"])
+            and not r.power_falling)
+
+
+def water_may_cool_people(r: RackState, cfg: dict) -> bool:
+    """Someone may be in the rack and it is warm: water also cools them, so the layer never
+    closes it for hardware reasons (life before hardware). Unknown temperature counts as warm."""
+    if not r.not_empty:
+        return False
+    temps = [t for t in (r.worst.get("temperature"), r.projected.get("temperature")) if t is not None]
+    return not temps or max(temps) >= float(cfg["thresholds"]["warning"]["temperature"])
 
 
 def _a01(c: RuleContext) -> str | None:
@@ -255,6 +271,16 @@ def _a07(c: RuleContext) -> str | None:
         return (f"rack still energised (breaker open={r.breaker_open}, power {power}); cut power first "
                 "(power_breaker=1): water above 0.5 kW is total hardware loss (1.0), below it 0.2")
     return None
+
+
+def _a08(c: RuleContext) -> str | None:
+    """A08: water still running on a rack whose power came back (state scope, so the supervisor
+    closes it; wavebreaker1 repairs its L17 the same way). Never while water may cool people."""
+    r = c.rack
+    if not (r.breaker_cut and r.power_back) or water_hardware_ok(r, c.cfg) or water_may_cool_people(r, c.cfg):
+        return None
+    return (f"rack drained after the cut but its power is back at {_round(r.power_kw)} kW (worn breaker); "
+            "running water is now total hardware loss (1.0 instead of 0.2)")
 
 
 def _a02(c: RuleContext) -> str | None:
@@ -324,6 +350,7 @@ RULES: tuple[Rule, ...] = (
     Rule("A01", A, TR, "sprinkler", 1, "Water without fire evidence", _a01),
     Rule("A04", A, TR, "power_breaker", 0, "Re-energising a rack while water runs", _a04),
     Rule("A07", A, TR, "sprinkler", 1, "Water on a live rack before its power is cut", _a07),
+    Rule("A08", A, ST, "sprinkler", 1, "Water still running on a rack whose power came back", _a08),
     Rule("A02", A, TR, "exhaust_fan", 1, "Venting agent from an empty rack mid-discharge", _a02),
     Rule("A03", A, TR, "gas_pump", 1, "Discharging agent while the exhaust fan runs", _a03),
     Rule("A05", A, TR, "gas_pump", 1, "Discharging agent without fire evidence", _a05),
@@ -337,3 +364,5 @@ for _rule in RULES:
 
 TIER_ORDER = {"life": 0, "asset": 1, "availability": 2}
 ACKNOWLEDGEABLE = frozenset(r.rule_id for r in RULES if r.tier in (A, V))
+# Asset rules with state scope that the supervisor repairs like life rules (REMEDY in supervisor.py).
+ASSET_REPAIRS = frozenset({"A08"})

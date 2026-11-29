@@ -58,6 +58,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "water_wait_ticks": 10,         # minimum wait after the cut before live water is considered
     "drain_plateau_ticks": 5,       # ... and the smoothed power must have stopped falling over this window
     "drain_plateau_kw": 0.1,        # "stopped falling" = dropped by less than this over the window
+    "water_burst_ticks": 10,        # O6: close the sprinkler once the fire is out and it ran this long (0 = off)
     # -- rule tiers -------------------------------------------------------------
     "enforce_asset_rules": True,
     "enforce_availability_rules": True,
