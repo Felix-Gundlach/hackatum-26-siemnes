@@ -90,3 +90,20 @@ def test_model_views():
     assert c.get("/model/nope", headers=h(AG)).status_code == 404
     st = c.get("/wb/state", headers=h(AG)).get_json()
     assert len(st["racks"]) == 10
+
+
+def test_incoming_claims_feed():
+    _, c = make()
+    assert c.get("/wb/claims/incoming").status_code == 401
+    assert c.get("/wb/incoming").status_code == 200   # the page; it reads the feed with a token
+    c.post("/actuator/rack2-alarm/command", headers=h(AG), json={"value": 1})
+    c.post("/actuator/rack2-power_breaker/command", headers=h(AG), json={"value": 1})
+    c.post("/wb/killswitch", headers=h(KS), json={"switch": "ai_stop", "action": "engage"})
+    c.post("/wb/hold", headers=h(OP), json={"actuator": "rack2-hvac", "value": 1})
+    c.get("/simulation/state", headers=h(AG))          # refused read: not a claim
+    feed = c.get("/wb/claims/incoming", headers=h(OP)).get_json()
+    mine = [(e["source"], e["actuator"], e["value"]) for e in feed if e["source"] != "nokill"]
+    assert mine == [("agent", "rack2-alarm", 1), ("agent", "rack2-power_breaker", 1),
+                    ("killswitch:x", None, "ai_stop:engage"), ("operator:x", "rack2-hvac", 1)]
+    assert feed[[e["actuator"] for e in feed].index("rack2-power_breaker")]["rule_ids"] == ["V01"]
+    assert len(c.get("/wb/claims/incoming?limit=1", headers=h(OP)).get_json()) == 1

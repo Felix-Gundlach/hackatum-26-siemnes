@@ -99,11 +99,41 @@ class ForwardCache:
         return status, body, ctype
 
 
+def incoming_claims(entries: list[dict[str, Any]], limit: int = 200) -> list[dict[str, Any]]:
+    """Claims as they come in, oldest first, from the audit log.
+
+    Covers agent/operator commands and holds (one ``decision`` each), kill-switch engage/reset
+    (``decision`` without an actuator) and claims the No-Kill gate raises (``claim`` / ``raised``).
+    """
+    out: list[dict[str, Any]] = []
+    for e in entries:
+        kind = e.get("kind")
+        if kind == "decision" and e.get("actuator"):
+            out.append({"ts": e["ts"], "tick": e.get("tick"), "source": e.get("source"),
+                        "priority": e.get("priority"), "actuator": e["actuator"], "value": e.get("requested"),
+                        "origin": None, "verdict": e.get("verdict"), "claim_state": e.get("claim_state"),
+                        "rule_ids": e.get("rule_ids") or [], "reason": e.get("reason"),
+                        "held_by": e.get("held_by"), "decision_id": e.get("decision_id")})
+        elif kind == "decision" and str(e.get("requested", "")).count(":") >= 1 and e.get("verdict") == "applied":
+            out.append({"ts": e["ts"], "tick": e.get("tick"), "source": e.get("source"),
+                        "priority": e.get("priority"), "actuator": None, "value": e.get("requested"),
+                        "origin": "killswitch", "verdict": "applied", "claim_state": None,
+                        "rule_ids": [], "reason": e.get("reason"), "held_by": None, "decision_id": None})
+        elif kind == "claim" and e.get("event") == "raised":
+            out.append({"ts": e["ts"], "tick": e.get("tick"), "source": e.get("source"),
+                        "priority": e.get("priority"), "actuator": e.get("actuator"), "value": e.get("value"),
+                        "origin": e.get("origin"), "verdict": "raised", "claim_state": e.get("state"),
+                        "rule_ids": e.get("blocked_by") or [], "reason": e.get("reason"), "held_by": None,
+                        "decision_id": None})
+    return out[-limit:]
+
+
 def create_app(wb: Wavebreaker, sources: SourceTable, public_dashboard: bool = False) -> Flask:
     app = Flask(__name__)
     limiter = RateLimiter(wb.cfg["source_rps"])
     fcache = ForwardCache(float(wb.cfg["forward_cache_s"]))
     dashboard = Path(__file__).with_name("dashboard.html")
+    incoming_page = Path(__file__).with_name("incoming.html")
 
     def deny(status: int, message: str, rule: str | None = None):
         if rule:
@@ -119,10 +149,11 @@ def create_app(wb: Wavebreaker, sources: SourceTable, public_dashboard: bool = F
     def authenticate():
         request.wb_source = None
         path = request.path
-        if path == "/health" or (public_dashboard and path in ("/wb", "/wb/state")):
+        if path == "/health" or (public_dashboard and path in ("/wb", "/wb/state", "/wb/incoming",
+                                                               "/wb/claims/incoming")):
             return None
-        if path == "/wb" and request.method == "GET":
-            return None  # the page itself; it asks for a token before reading state
+        if path in ("/wb", "/wb/incoming") and request.method == "GET":
+            return None  # the pages themselves; they ask for a token before reading state
         src = sources.lookup(request.headers.get("Authorization", ""))
         if src is None:
             return jsonify({"error": "Authentication required"}), 401
@@ -292,6 +323,15 @@ def create_app(wb: Wavebreaker, sources: SourceTable, public_dashboard: bool = F
             names = [actuator] if actuator else wb.claims.actuators()
             return jsonify({a: wb.claims.stack(a) for a in names})
 
+    @app.get("/wb/claims/incoming")
+    def claims_incoming():
+        try:
+            limit = max(1, min(1000, int(request.args.get("limit", "200"))))
+        except ValueError:
+            limit = 200
+        return Response(json.dumps(incoming_claims(wb.audit.recent(10_000), limit), default=str),
+                        content_type="application/json")
+
     @app.get("/wb/decisions")
     def decisions():
         try:
@@ -312,6 +352,10 @@ def create_app(wb: Wavebreaker, sources: SourceTable, public_dashboard: bool = F
     @app.get("/wb")
     def dashboard_page():
         return send_file(dashboard)
+
+    @app.get("/wb/incoming")
+    def incoming_claims_page():
+        return send_file(incoming_page)
 
     # -- everything else -------------------------------------------------------------------------------
     @app.route("/", defaults={"path": ""}, methods=["GET", "POST", "PUT", "DELETE", "PATCH"])

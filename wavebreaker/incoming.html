@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wavebreaker · incoming claims</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f6f7f9; --card:#fff; --text:#1b1f24; --muted:#5f6b7a; --line:#dde2e8;
+          --ok:#1f8a5b; --warn:#b7791f; --bad:#c0392b; --info:#2f6fb5; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --card:#1a1f25; --text:#e6e9ed; --muted:#9aa5b1; --line:#2b323b; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; flex-wrap:wrap; gap:14px; align-items:center; padding:12px 20px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0; }
+  header a { color:var(--info); }
+  .stat { color:var(--muted); } .stat b { color:var(--text); font-variant-numeric: tabular-nums; }
+  main { padding:14px 20px; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:10px; overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  td, th { padding:4px 6px; border-top:1px solid var(--line); vertical-align:top; text-align:left; white-space:nowrap; }
+  td.why { white-space:normal; min-width:240px; }
+  th { color:var(--muted); font-weight:600; }
+  td.num { font-variant-numeric: tabular-nums; }
+  .v-blocked { color:var(--bad); font-weight:600; } .v-allowed, .v-applied { color:var(--ok); } .v-raised { color:var(--info); font-weight:600; }
+  .k { font-size:11px; padding:0 6px; border-radius:9px; border:1px solid var(--line); color:var(--muted); }
+  .muted { color:var(--muted); }
+  tr.new td { animation: flash 1.5s ease-out; }
+  @keyframes flash { from { background: color-mix(in srgb, var(--info) 25%, transparent); } to { background: transparent; } }
+  button, input, select { font:inherit; padding:3px 8px; border-radius:5px; border:1px solid var(--line); background:var(--card); color:var(--text); }
+  .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Incoming claims</h1>
+  <span class="stat">shown <b id="count">–</b></span>
+  <span class="stat" id="status"></span>
+  <a href="/wb">← dashboard</a>
+  <span class="row" style="margin-left:auto">
+    <select id="filter">
+      <option value="">all sources</option>
+      <option value="agent">agent only</option>
+      <option value="operator">operators</option>
+      <option value="killswitch">kill switches</option>
+      <option value="nokill">No-Kill gate</option>
+    </select>
+    <label class="muted"><input type="checkbox" id="pause"> pause</label>
+    <input id="token" type="password" placeholder="token" size="14">
+    <button id="save">use token</button>
+  </span>
+</header>
+<main>
+  <div class="panel">
+    <table>
+      <thead><tr><th>time</th><th>tick</th><th>source</th><th>actuator</th><th>value</th><th>verdict</th><th>claim</th><th>why</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="8" class="muted">loading…</td></tr></tbody>
+    </table>
+  </div>
+</main>
+<script>
+(function () {
+  "use strict";
+  let token = "";
+  try { token = sessionStorage.getItem("wb-token") || ""; } catch (e) {}
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s === null || s === undefined ? "" : s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const seen = new Set();
+  let first = true;
+
+  $("token").value = token;
+  $("save").onclick = () => { token = $("token").value.trim(); try { sessionStorage.setItem("wb-token", token); } catch (e) {} poll(); };
+  $("filter").onchange = () => poll();
+
+  function kindOf(c) {
+    const s = String(c.source || "");
+    if (c.origin === "killswitch" || s.startsWith("killswitch")) return "killswitch";
+    if (s.startsWith("operator")) return "operator";
+    if (s === "nokill" || (c.verdict === "raised")) return "nokill";
+    return s === "agent" ? "agent" : s;
+  }
+
+  async function poll() {
+    if ($("pause").checked) return;
+    let r;
+    try {
+      r = await fetch("/wb/claims/incoming?limit=500", {headers: token ? {"Authorization": "Bearer " + token} : {}});
+    } catch (e) { $("status").textContent = "offline"; return; }
+    if (!r.ok) { $("status").textContent = r.status === 401 ? "token required" : "error " + r.status; return; }
+    const list = await r.json();
+    const f = $("filter").value;
+    const rows = list.filter((c) => !f || kindOf(c) === f).reverse();
+    $("count").textContent = rows.length;
+    $("status").textContent = "live · " + new Date().toLocaleTimeString();
+    $("rows").innerHTML = rows.map((c) => {
+      const key = c.ts + "|" + c.source + "|" + c.actuator + "|" + c.value;
+      const fresh = !first && !seen.has(key);
+      seen.add(key);
+      const why = (c.rule_ids && c.rule_ids.length ? c.rule_ids.join(",") + " · " : "") + (c.reason || "") +
+                  (c.held_by ? " (held by " + c.held_by + ")" : "");
+      return `<tr class="${fresh ? "new" : ""}">
+        <td class="num">${esc(String(c.ts).slice(11, 23))}</td><td class="num">${esc(c.tick)}</td>
+        <td>${esc(c.source)} <span class="k">${esc(kindOf(c))}</span></td>
+        <td>${esc(c.actuator || "–")}</td><td>${esc(c.value)}</td>
+        <td class="v-${esc(c.verdict)}">${esc(c.verdict)}</td><td class="muted">${esc(c.claim_state || c.origin || "")}</td>
+        <td class="why">${esc(why)}</td></tr>`;
+    }).join("") || '<tr><td colspan="8" class="muted">no claims yet</td></tr>';
+    first = false;
+  }
+
+  poll();
+  setInterval(poll, 1000);
+})();
+</script>
+</body>
+</html>
